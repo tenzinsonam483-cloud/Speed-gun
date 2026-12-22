@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Live Vehicle Speed Monitor</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--line:#26364e;--accent:#38bdf8;--muted:#a9b8cc}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f8fafc;font:15px system-ui,Arial,sans-serif;padding:16px;max-width:900px;margin:auto}
+h1{font-size:1.45rem;margin:4px 0}.sub{color:var(--muted);margin:0 0 16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+.video-wrap{position:relative;background:#020617;border-radius:12px;overflow:hidden;aspect-ratio:16/9}video,canvas{position:absolute;width:100%;height:100%;inset:0;object-fit:cover}canvas{pointer-events:none}
+.controls{display:flex;gap:9px;flex-wrap:wrap}button{border:0;border-radius:10px;padding:12px 15px;font-weight:700;background:var(--accent);color:#062033}button.secondary{background:#334155;color:#fff}button:disabled{opacity:.45}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.field label{display:block;color:var(--muted);font-size:.85rem;margin-bottom:5px}.field input{width:100%;padding:11px;border-radius:9px;border:1px solid var(--line);background:#08111f;color:#fff;font-size:1rem}
+.speed{font-size:3.3rem;font-weight:800;line-height:1.1;color:#7dd3fc}.unit{font-size:1rem;color:var(--muted)}.status{color:var(--muted);margin-top:8px}.warning{color:#fca5a5}.ok{color:#86efac}table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{text-align:left;padding:9px 5px;border-bottom:1px solid var(--line)}th{color:var(--muted)}.small{font-size:.82rem;color:var(--muted);line-height:1.45}.gate-help{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:.85rem}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}.a{background:#22c55e}.b{background:#f59e0b}
+</style>
+</head>
+<body>
+<h1>Live Vehicle Speed Monitor</h1><p class="sub">Camera-based two-gate speed estimate · km/h</p>
+<section class="panel">
+ <div class="video-wrap"><video id="video" autoplay muted playsinline></video><canvas id="overlay"></canvas></div>
+ <div class="gate-help" style="margin-top:9px"><span><i class="dot a"></i>Gate A</span><span><i class="dot b"></i>Gate B</span><span>Move the gates using the sliders below.</span></div>
+ <div class="controls" style="margin-top:13px"><button id="start">Start camera</button><button id="monitor" class="secondary" disabled>Start monitoring</button><button id="stop" class="secondary" disabled>Stop camera</button></div>
+ <p id="status" class="status">Allow camera access to begin. Use HTTPS (GitHub Pages works).</p>
+</section>
+<section class="panel">
+ <div class="grid">
+  <div class="field"><label for="distance">Real distance between gates (metres)</label><input id="distance" type="number" min="0.5" max="100" step="0.1" value="10"></div>
+  <div class="field"><label for="limit">Speed limit (km/h)</label><input id="limit" type="number" min="1" max="200" value="50"></div>
+  <div class="field"><label for="gateA">Gate A position (%)</label><input id="gateA" type="range" min="10" max="80" value="35"></div>
+  <div class="field"><label for="gateB">Gate B position (%)</label><input id="gateB" type="range" min="20" max="90" value="65"></div>
+ </div>
+ <p class="small">Place both lines across the same lane and along the vehicle's direction of travel. Measure the actual distance between the two road positions. Keep the phone steady. The lines are image positions; perspective and vehicle detection can affect accuracy.</p>
+</section>
+<section class="panel">
+ <div class="small">LATEST ESTIMATED SPEED</div><div><span id="speed" class="speed">—</span> <span class="unit">km/h</span></div>
+ <div id="result" class="status">Waiting for a vehicle to cross Gate A, then Gate B.</div>
+</section>
+<section class="panel">
+ <div class="controls" style="justify-content:space-between;align-items:center"><strong>Detection history</strong><button id="clear" class="secondary">Clear history</button></div>
+ <div style="overflow-x:auto"><table><thead><tr><th>Time</th><th>Speed</th><th>Result</th></tr></thead><tbody id="history"><tr><td colspan="3" class="small">No detections yet.</td></tr></tbody></table></div>
+</section>
+<p class="small">Important: This prototype uses image motion near the two gate bands, not AI vehicle identification. Moving shadows, pedestrians, camera shake and other traffic can trigger false detections. Do not use its readings for issuing tickets or enforcement decisions without validated equipment and procedures.</p>
+<script>
+const video=document.getElementById('video'), overlay=document.getElementById('overlay'), ctx=overlay.getContext('2d');
+const startBtn=document.getElementById('start'), monitorBtn=document.getElementById('monitor'), stopBtn=document.getElementById('stop');
+const statusEl=document.getElementById('status'), speedEl=document.getElementById('speed'), resultEl=document.getElementById('result'), historyEl=document.getElementById('history');
+let stream=null, running=false, raf=0, previous=null, lastA=0,lastB=0,armedAt=0,gateOrder=1, lastTrigger=0;
+const sample=document.createElement('canvas'), sctx=sample.getContext('2d',{willReadFrequently:true});
+const now=()=>performance.now();
+function resize(){const w=video.videoWidth||640,h=video.videoHeight||360;overlay.width=w;overlay.height=h;drawGates()}
+function positions(){let a=+document.getElementById('gateA').value/100,b=+document.getElementById('gateB').value/100;if(a>=b){b=Math.min(.9,a+.1);document.getElementById('gateB').value=Math.round(b*100)}return [a,b]}
+function drawGates(){if(!overlay.width)return;ctx.clearRect(0,0,overlay.width,overlay.height);const [a,b]=positions();ctx.lineWidth=Math.max(3,overlay.width*.004);ctx.font=`bold ${Math.max(16,overlay.width*.025)}px system-ui`;ctx.strokeStyle='#22c55e';ctx.fillStyle='#22c55e';ctx.beginPath();ctx.moveTo(0,a*overlay.height);ctx.lineTo(overlay.width,a*overlay.height);ctx.stroke();ctx.fillText('A',12,a*overlay.height-8);ctx.strokeStyle='#f59e0b';ctx.fillStyle='#f59e0b';ctx.beginPath();ctx.moveTo(0,b*overlay.height);ctx.lineTo(overlay.width,b*overlay.height);ctx.stroke();ctx.fillText('B',12,b*overlay.height-8)}
+async function startCamera(){try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();resize();startBtn.disabled=true;monitorBtn.disabled=false;stopBtn.disabled=false;statusEl.textContent='Camera ready. Position the gates and set the measured distance.'}catch(e){statusEl.textContent='Camera unavailable: '+e.message+'. Check permission and use HTTPS.'}}
+function stopCamera(){running=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;startBtn.disabled=false;monitorBtn.disabled=true;stopBtn.disabled=true;statusEl.textContent='Camera stopped.';ctx.clearRect(0,0,overlay.width,overlay.height)}
+function gateMotion(yPct, data, old){const h=data.height,w=data.width,y=Math.round(yPct*h),band=Math.max(3,Math.round(h*.012));let changed=0,total=0;for(let yy=Math.max(1,y-band);yy<Math.min(h-1,y+band);yy+=2){for(let x=0;x<w;x+=3){let i=(yy*w+x)*4;let d=Math.abs(data.data[i]-old.data[i])+Math.abs(data.data[i+1]-old.data[i+1])+Math.abs(data.data[i+2]-old.data[i+2]);if(d>75)changed++;total++}}return changed/Math.max(1,total)}
+function record(speed){speedEl.textContent=speed.toFixed(1);const limit=+document.getElementById('limit').value;const over=speed>limit;resultEl.textContent=over?'SPEED LIMIT EXCEEDED':'Within set speed limit';resultEl.className='status '+(over?'warning':'ok');if(historyEl.children.length===1&&historyEl.children[0].children.length===1)historyEl.innerHTML='';const tr=document.createElement('tr');[new Date().toLocaleTimeString(),speed.toFixed(1)+' km/h',over?'OVER LIMIT':'Within limit'].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.appendChild(td)});historyEl.prepend(tr);while(historyEl.children.length>30)historyEl.lastChild.remove()}
+function loop(){if(!running||video.readyState<2){raf=requestAnimationFrame(loop);return}const w=160,h=90;sample.width=w;sample.height=h;sctx.drawImage(video,0,0,w,h);const cur=sctx.getImageData(0,0,w,h);if(previous){const [a,b]=positions();const ma=gateMotion(a,cur,previous),mb=gateMotion(b,cur,previous);const t=now();const threshold=.075; // motion-pixel fraction; tune for scene
+ if(ma>threshold&&t-lastA>700){lastA=t;if(!armedAt){armedAt=t;gateOrder=1;statusEl.textContent='Gate A detected. Waiting for Gate B…'}else if(gateOrder===2&&t-armedAt>150&&t-armedAt<10000){const seconds=(t-armedAt)/1000;const speed=(+document.getElementById('distance').value)/seconds*3.6;if(Number.isFinite(speed)&&speed<300)record(speed);armedAt=0;gateOrder=1}}
+ if(mb>threshold&&t-lastB>700){lastB=t;if(armedAt&&gateOrder===1&&t-armedAt>150&&t-armedAt<10000){const seconds=(t-armedAt)/1000;const speed=(+document.getElementById('distance').value)/seconds*3.6;if(Number.isFinite(speed)&&speed<300)record(speed);armedAt=0;gateOrder=1}else if(!armedAt){armedAt=t;gateOrder=2;statusEl.textContent='Gate B detected first. Waiting for Gate A…'}}
+ if(armedAt&&t-armedAt>10000){armedAt=0;gateOrder=1;statusEl.textContent='Detection timed out. Waiting for a vehicle…'}
+ }previous=cur;raf=requestAnimationFrame(loop)}
+startBtn.addEventListener('click',startCamera);stopBtn.addEventListener('click',stopCamera);monitorBtn.addEventListener('click',()=>{if(!stream)return;running=!running;monitorBtn.textContent=running?'Pause monitoring':'Start monitoring';if(running){previous=null;armedAt=0;statusEl.textContent='Monitoring…';loop()}else{cancelAnimationFrame(raf);statusEl.textContent='Monitoring paused.'}});
+document.getElementById('gateA').addEventListener('input',drawGates);document.getElementById('gateB').addEventListener('input',drawGates);document.getElementById('clear').addEventListener('click',()=>{historyEl.innerHTML='<tr><td colspan="3" class="small">No detections yet.</td></tr>';speedEl.textContent='—';resultEl.textContent='History cleared.'});
+window.addEventListener('resize',drawGates);video.addEventListener('loadedmetadata',resize);
+</script>
+</body></html>
